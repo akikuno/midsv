@@ -66,7 +66,7 @@ pip install midsv
 | -1  | Unknown                       |
 | \|  | Separator for insertion sites |
 
-`QSCORE` uses `-1` for deletions or unknown nucleotides.
+`QSCORE` uses `-1` for deletions or unknown nucleotides. N in the read has a quality score. In `MIDSV`, it is `=N` when the reference is also N, and a substitution such as `*AN` otherwise.
 
 As with `MIDSV`, `QSCORE` uses `|` to separate quality scores in insertion sites.
 
@@ -236,4 +236,4 @@ alignments = transform("examples/example_indels.sam", qscore=False)
 write_vcf(alignments, "variants.vcf", large_sv_threshold=50)
 ```
 
-`midsv.io.write_vcf` writes MIDSV output to VCF and supports insertion, deletion, substitution, large insertion, large deletion, and inversion. Insertions longer than `large_sv_threshold` are emitted as symbolic `<INS>`, large deletions (or `=N` padding) use `<DEL>`, and inversions use `<INV>`. The INFO field includes `TYPE` or `SVTYPE`, `SVLEN`, `SEQ`, and `QNAME`.
+`midsv.io.write_vcf` writes MIDSV output to VCF and supports insertion, deletion, substitution, large insertion, large deletion, and inversion. Insertions longer than `large_sv_threshold` are emitted as symbolic `<INS>`, deletions (including `=N` between split alignments) use `<DEL>`, and inversions use `<INV>`. Consecutive insertions and deletions are written as a single record with explicit `REF` and `ALT` (`TYPE=DELINS`). `=N` at either end is not reported because these bases were not sequenced. The INFO field includes `TYPE` or `SVTYPE`, and `QNAME`, with `SEQ` and `END` when applicable. `SVLEN` is written only for the symbolic alleles `<INS>` and `<DEL>`; for the other records, it is the difference in length between `ALT` and `REF`. The records follow VCFv4.3: `POS` is the base preceding an insertion, deletion, or inversion. Events at the first base are written with explicit `REF` and `ALT` including the following base.

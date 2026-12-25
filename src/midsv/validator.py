@@ -37,8 +37,7 @@ def sam_headers(sam: list[list[str]] | Iterator[list[str]]) -> None:
         sam (list[list[str]] | Iterator[list[str]]): a list of lists of SAM format
 
     """
-    sqheaders = [s for s in sam if "@SQ" in s]
-    if not sqheaders:
+    if not any(record[0] == "@SQ" for record in sam):
         raise ValueError("Input does not have @SQ header")
 
 
@@ -53,8 +52,11 @@ def sam_alignments(sam: list[list[str]] | Iterator[list[str]], qscore: bool = Fa
         if alignment[0].startswith("@"):
             continue
 
-        if len(alignment) < 10:
-            raise ValueError("Alignment may not be SAM format because it has less than 10 columns")
+        if len(alignment) < 11:
+            raise ValueError("Alignment may not be SAM format because it has less than 11 columns")
+
+        if int(alignment[1]) & (0x4 | 0x100):  # Unmapped or secondary alignment
+            continue
 
         if alignment[2] == "*" or alignment[9] == "*":  # No alignment of reads
             continue
@@ -64,7 +66,7 @@ def sam_alignments(sam: list[list[str]] | Iterator[list[str]], qscore: bool = Fa
             raise ValueError("Input does not have QUAL information")
 
         idx_cstag = None
-        for i, a in enumerate(alignment):
+        for i, a in enumerate(alignment[11:], 11):
             if a.startswith("cs:Z:") and not re.search(r":[0-9]+", alignment[i]):
                 idx_cstag = i
                 break
