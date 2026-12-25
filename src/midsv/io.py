@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from itertools import groupby
 from pathlib import Path
 
 ###########################################################
@@ -9,14 +10,20 @@ from pathlib import Path
 ###########################################################
 
 
+def _iterate_sam(path_sam: Path) -> Iterator[list[str]]:
+    with open(path_sam) as f:
+        for line in f:
+            line = line.rstrip("\r\n")
+            if line:
+                yield line.split("\t")
+
+
 def read_sam(path_sam: str | Path) -> Iterator[list[str]]:
-    sam = Path(path_sam).read_text().strip().split("\n")
-    return (s.split("\t") for s in sam)
-
-
-###########################################################
-# Read / Write jsonl
-###########################################################
+    """Yield SAM records one by one, without loading the whole file into memory."""
+    path_sam = Path(path_sam)
+    if not path_sam.exists():
+        raise FileNotFoundError(f"{path_sam} is not found")
+    return _iterate_sam(path_sam)
 
 
 def read_jsonl(path_input: str | Path) -> Iterator[dict[str, str]]:
@@ -37,173 +44,155 @@ def write_jsonl(dicts: list[dict[str, str]], path_output: str | Path):
 ###########################################################
 
 
+VCF_HEADER_LINES = (
+    '##ALT=<ID=DEL,Description="Deletion relative to the reference">',
+    '##ALT=<ID=INS,Description="Insertion of novel sequence relative to the reference">',
+    '##ALT=<ID=INV,Description="Inversion of reference sequence">',
+    '##FILTER=<ID=PASS,Description="All filters passed">',
+    '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">',
+    '##INFO=<ID=TYPE,Number=1,Type=String,Description="Type of variant (SUB, INS, DEL, or DELINS)">',
+    '##INFO=<ID=SVLEN,Number=.,Type=Integer,Description="Difference in length between REF and ALT alleles">',
+    '##INFO=<ID=SEQ,Number=1,Type=String,Description="Deleted, inserted, or inverted sequence">',
+    '##INFO=<ID=QNAME,Number=1,Type=String,Description="Name of the read">',
+    '##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant described in this record">',
+)
+
+
+def _escape_info_value(value: str | int) -> str:
+    """Percent-encode the characters that have a special meaning in the INFO field."""
+    return "".join(f"%{ord(char):02X}" if char in "%;=, \t\r\n" else char for char in str(value))
+
+
 def _format_info(info: dict[str, str | int]) -> str:
-    if not info:
-        return "."
-    priority = ["SVTYPE", "TYPE", "SVLEN", "SEQ", "QNAME"]
-    seen = set()
-    info_items: list[tuple[str, str | int]] = []
-    for key in priority:
-        if key in info:
-            info_items.append((key, info[key]))
-            seen.add(key)
-    for key in sorted(k for k in info.keys() if k not in seen):
-        info_items.append((key, info[key]))
-    return ";".join(f"{key}={value}" for key, value in info_items)
+    priority = ["SVTYPE", "TYPE", "SVLEN", "SEQ", "QNAME", "END"]
+    return ";".join(f"{key}={_escape_info_value(info[key])}" for key in priority if key in info) or "."
 
 
-def _reference_base(token: str) -> str:
-    if token.startswith("+"):
-        anchor = next((p for p in reversed(token.split("|")) if not p.startswith("+")), "")
-        token = anchor or "=N"
-    if len(token) < 2:
-        return "N"
-    ref_base = token[1]
-    return ref_base.upper()
+def _split_token(token: str) -> tuple[str, str]:
+    """Split a MIDSV token into the inserted bases and the operation on the reference base."""
+    *insertions, anchor = token.split("|")
+    return "".join(insertion[1:] for insertion in insertions), anchor
 
 
 def _is_inversion_token(token: str) -> bool:
-    return any(char.islower() for char in token if char.isalpha())
+    return any(char.islower() for char in token)
 
 
-def _parse_insertion_token(token: str) -> tuple[str, str, str, str]:
-    parts = token.split("|")
-    inserted = "".join(part[1:].upper() for part in parts if part.startswith("+"))
-    anchor = next((part for part in reversed(parts) if not part.startswith("+")), "")
-    anchor_op = anchor[0] if anchor else "="
-    anchor_body = anchor[1:].upper() if len(anchor) > 1 else "N"
-    anchor_ref = anchor_body[0] if anchor_body else "N"
-    anchor_alt = anchor_ref
-    if anchor_op == "*" and len(anchor_body) >= 2:
-        anchor_alt = anchor_body[1:]
-    elif anchor_op == "-":
-        anchor_alt = ""
-    return inserted, anchor_ref, anchor_alt, anchor_op
+def _find_runs(flags: list[bool]) -> Iterator[tuple[int, int]]:
+    """Yield the start and end (half-open) of each run of True."""
+    start = 0
+    for flag, group in groupby(flags):
+        end = start + len(list(group))
+        if flag:
+            yield start, end
+        start = end
 
 
-def _alignment_to_vcf_records(
-    alignment: dict[str, str | int], large_sv_threshold: int
-) -> list[dict[str, object]]:
-    chrom = str(alignment["RNAME"])
-    qname = str(alignment.get("QNAME", ""))
+def _build_event_record(
+    reference: str, start: int, end: int, inserted: str, info: dict[str, str | int], symbol: str | None
+) -> dict[str, object]:
+    """
+    Describe the replacement of reference[start:end] by the inserted bases.
+
+    POS and REF contain the preceding base, or the following base when the event starts at the first base.
+    A symbolic allele is available only when the preceding base exists.
+    """
+    if start == 0:
+        following_base = reference[end : end + 1]
+        alternate = inserted + following_base
+        return {"POS": 1, "REF": reference[:end] + following_base, "ALT": alternate or "*", "INFO": info}
+    preceding_base = reference[start - 1]
+    if symbol:
+        return {"POS": start, "REF": preceding_base, "ALT": symbol, "INFO": info | {"END": max(start, end)}}
+    return {
+        "POS": start,
+        "REF": preceding_base + reference[start:end],
+        "ALT": preceding_base + inserted,
+        "INFO": info,
+    }
+
+
+def _alignment_to_vcf_records(alignment: dict[str, str | int], large_sv_threshold: int) -> list[dict[str, object]]:
     tokens = str(alignment["MIDSV"]).split(",")
-    records: list[dict[str, str | int]] = []
-    pos = 1
-    inv_start = None
-    inv_bases: list[str] = []
-    n_start = None
-    n_len = 0
+    records: list[dict[str, object]] = []
 
-    def flush_inversion() -> None:
-        nonlocal inv_start, inv_bases
-        if inv_start is None:
-            return
-        ref_seq = "".join(inv_bases).upper() or "N"
-        info = {"SVTYPE": "INV", "SVLEN": len(inv_bases), "SEQ": ref_seq}
-        if qname:
-            info["QNAME"] = qname
-        records.append({"CHROM": chrom, "POS": inv_start, "REF": ref_seq[0], "ALT": "<INV>", "INFO": info})
-        inv_start = None
-        inv_bases = []
+    pairs = [_split_token(token.upper()) for token in tokens]
+    reference = "".join(anchor[1] if len(anchor) > 1 and anchor[0] != "+" else "N" for _, anchor in pairs)
 
-    def flush_unknown_run() -> None:
-        nonlocal n_start, n_len
-        if n_start is None:
-            return
-        ref_seq = "N" * n_len
-        info = {"TYPE": "DEL", "SVLEN": -n_len, "SEQ": ref_seq}
-        if qname:
-            info["QNAME"] = qname
-        records.append({"CHROM": chrom, "POS": n_start, "REF": ref_seq[0], "ALT": "<DEL>", "INFO": info})
-        n_start = None
-        n_len = 0
+    for start, end in _find_runs([_is_inversion_token(token) for token in tokens]):
+        sequence = reference[start:end]
+        info = {"SVTYPE": "INV", "SEQ": sequence}
+        inverted = sequence.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        records.append(_build_event_record(reference, start, end, inverted, info, "<INV>"))
 
-    idx = 0
-    while idx < len(tokens):
-        token = tokens[idx]
+    # "=N" is also used for N in the read, which has a quality score unlike the bases without a counterpart in the read
+    scores = [score.split("|")[-1] for score in str(alignment["QSCORE"]).split(",")] if "QSCORE" in alignment else None
+    is_absent = [anchor == "=N" and (scores is None or scores[i] == "-1") for i, (_, anchor) in enumerate(pairs)]
 
-        if _is_inversion_token(token):
-            flush_unknown_run()
-            if inv_start is None:
-                inv_start = pos
-            inv_bases.append(_reference_base(token))
-            pos += 1
-            idx += 1
+    # The bases between split alignments are absent from the read, but those at the ends are simply not sequenced
+    for start, end in _find_runs(is_absent):
+        if start == 0 or end == len(tokens):
             continue
-        flush_inversion()
+        info = {"SVTYPE": "DEL", "TYPE": "DEL", "SVLEN": start - end, "SEQ": reference[start:end]}
+        records.append(_build_event_record(reference, start, end, "", info, "<DEL>"))
 
-        if token.upper() == "=N":
-            if n_start is None:
-                n_start = pos
-                n_len = 0
-            n_len += 1
-            pos += 1
-            idx += 1
+    num_unsequenced = next((i for i, (_, anchor) in enumerate(pairs) if anchor != "=N"), len(pairs))
+
+    # Consecutive insertions and deletions are described as a single event
+    first_event: dict[str, object] | None = None  # The event whose alleles include the following base
+    index = 0
+    while index < len(pairs):
+        start, inserted = index, ""
+        while index < len(pairs):
+            inserted += pairs[index][0]
+            if not pairs[index][1].startswith("-"):
+                break
+            index += 1
+        deleted = reference[start:index]
+        if deleted and inserted:
+            info = {"TYPE": "DELINS", "SVLEN": len(inserted) - len(deleted)}
+            records.append({"POS": start + 1, "REF": deleted, "ALT": inserted, "INFO": info})
+        elif deleted:
+            info = {"SVTYPE": "DEL", "TYPE": "DEL", "SVLEN": -len(deleted), "SEQ": deleted}
+            records.append(_build_event_record(reference, start, index, "", info, "<DEL>"))
+            first_event = records[-1] if start == 0 else first_event
+        elif inserted:
+            info = {"TYPE": "INS", "SVLEN": len(inserted), "SEQ": inserted}
+            is_symbolic = len(inserted) > large_sv_threshold and start > 0
+            if is_symbolic:
+                info["SVTYPE"] = "INS"
+            symbol = "<INS>" if is_symbolic else None
+            # Bases inserted after "=N" are placed before it, because "=N" is described as a deletion
+            position = start
+            while num_unsequenced < position < len(pairs) and is_absent[position - 1]:
+                position -= 1
+            records.append(_build_event_record(reference, position, position, inserted, info, symbol))
+            first_event = records[-1] if start == 0 else first_event
+        index += 1
+
+    # An event at the first base includes the following base in ALT, so its substitution is merged into the event
+    end_of_first_event = next((i for i, (_, anchor) in enumerate(pairs) if not anchor.startswith("-")), len(pairs))
+    for i, (_, anchor) in enumerate(pairs):
+        if not anchor.startswith("*"):
             continue
-        flush_unknown_run()
-
-        if token.startswith("="):
-            pos += 1
-            idx += 1
+        if i == end_of_first_event and first_event:
+            first_event["ALT"] = first_event["ALT"][:-1] + anchor[2]
+            first_event["INFO"] = {"TYPE": "DELINS", "SVLEN": len(first_event["ALT"]) - len(first_event["REF"])}
             continue
+        records.append({"POS": i + 1, "REF": anchor[1], "ALT": anchor[2], "INFO": {"TYPE": "SUB"}})
 
-        if token.startswith("*"):
-            ref_base = _reference_base(token)
-            alt_base = token[2:].upper() if len(token) >= 3 else ref_base
-            info = {"TYPE": "SUB"}
-            if qname:
-                info["QNAME"] = qname
-            records.append({"CHROM": chrom, "POS": pos, "REF": ref_base, "ALT": alt_base, "INFO": info})
-            pos += 1
-            idx += 1
-            continue
-
-        if token.startswith("-"):
-            start_pos = pos
-            deleted_seq = token[1:].upper()
-            consumed = 1
-            for look_ahead in tokens[idx + 1 :]:
-                if not look_ahead.startswith("-") or _is_inversion_token(look_ahead):
-                    break
-                deleted_seq += look_ahead[1:].upper()
-                consumed += 1
-            info = {"TYPE": "DEL", "SVLEN": -len(deleted_seq), "SEQ": deleted_seq}
-            if qname:
-                info["QNAME"] = qname
-            records.append({"CHROM": chrom, "POS": start_pos, "REF": deleted_seq[0], "ALT": "<DEL>", "INFO": info})
-            pos += consumed
-            idx += consumed
-            continue
-
-        if token.startswith("+"):
-            inserted_seq, anchor_ref, anchor_alt, anchor_op = _parse_insertion_token(token)
-            info = {"TYPE": "INS", "SVLEN": len(inserted_seq)}
-            if inserted_seq:
-                info["SEQ"] = inserted_seq
-            if qname:
-                info["QNAME"] = qname
-            alt = "<INS>" if len(inserted_seq) > large_sv_threshold else anchor_ref + inserted_seq
-            records.append({"CHROM": chrom, "POS": pos, "REF": anchor_ref, "ALT": alt, "INFO": info})
-            if anchor_op == "*" and anchor_alt and anchor_alt != anchor_ref:
-                sub_info = {"TYPE": "SUB"}
-                if qname:
-                    sub_info["QNAME"] = qname
-                records.append({"CHROM": chrom, "POS": pos, "REF": anchor_ref, "ALT": anchor_alt, "INFO": sub_info})
-            pos += 1
-            idx += 1
-            continue
-
-        pos += 1
-        idx += 1
-
-    flush_inversion()
-    flush_unknown_run()
-
+    for record in records:
+        if not record["ALT"].startswith("<"):
+            # It is redundant, and htslib 1.22 reads REF beyond its end when SVLEN is given to explicit alleles
+            record["INFO"].pop("SVLEN", None)
+        record["CHROM"] = str(alignment["RNAME"])
+        if alignment.get("QNAME"):
+            record["INFO"]["QNAME"] = str(alignment["QNAME"])
     return records
 
 
 def write_vcf(alignments: list[dict[str, str | int]], path_output: str | Path, large_sv_threshold: int = 50) -> None:
-    """Export MIDSV alignments to VCF format.
+    """Export MIDSV alignments to VCF format (VCFv4.3).
 
     Args:
         alignments (list[dict[str, str | int]]): Output of midsv.transform including MIDSV.
@@ -211,31 +200,20 @@ def write_vcf(alignments: list[dict[str, str | int]], path_output: str | Path, l
         large_sv_threshold (int, optional): Insertions longer than this use symbolic ALT. Defaults to 50.
     """
     records: list[dict[str, object]] = []
+    contigs: dict[str, int] = {}
     for alignment in alignments:
+        contigs.setdefault(str(alignment["RNAME"]), str(alignment["MIDSV"]).count(",") + 1)
         records.extend(_alignment_to_vcf_records(alignment, large_sv_threshold))
 
-    for order, record in enumerate(records):
-        record["_order"] = order
+    contig_order = {name: i for i, name in enumerate(contigs)}
+    records.sort(key=lambda r: (contig_order[r["CHROM"]], r["POS"]))
 
-    records.sort(key=lambda r: (r["CHROM"], r["POS"], r["_order"]))
-
-    with open(path_output, "w") as f:
+    with open(path_output, "w", encoding="utf-8", newline="\n") as f:
         f.write("##fileformat=VCFv4.3\n")
+        for line in VCF_HEADER_LINES:
+            f.write(f"{line}\n")
+        for name, length in contigs.items():
+            f.write(f"##contig=<ID={name},length={length}>\n")
         f.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
-        for record in records:
-            info = record.get("INFO", {})
-            if isinstance(info, dict) and "END" not in info:
-                svtype = info.get("SVTYPE") or info.get("TYPE")
-                if svtype == "DEL":
-                    svlen = info.get("SVLEN")
-                    if svlen is not None:
-                        try:
-                            svlen_int = int(svlen)
-                        except (TypeError, ValueError):
-                            svlen_int = None
-                        if svlen_int is not None:
-                            info["END"] = int(record["POS"]) + abs(svlen_int) - 1
-            info_str = _format_info(record["INFO"])
-            f.write(
-                f"{record['CHROM']}\t{record['POS']}\t.\t{record['REF']}\t{record['ALT']}\t.\tPASS\t{info_str}\n"
-            )
+        for r in records:
+            f.write(f"{r['CHROM']}\t{r['POS']}\t.\t{r['REF']}\t{r['ALT']}\t.\tPASS\t{_format_info(r['INFO'])}\n")

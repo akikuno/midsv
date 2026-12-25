@@ -140,6 +140,15 @@ def ascii_to_phred(ascii: str) -> str:
     return str(ord(ascii) - 33)
 
 
+def mark_sequenced_n(cstag: str) -> str:
+    """
+    Convert a cs tag to MIDSV in which N in the read is described as "=Z".
+
+    N in the read has a quality score, but a spliced reference base, which is also described as "=N", does not.
+    """
+    return cstag_to_midsv(re.sub(r"=[A-Za-z]+", lambda match: match[0].upper().replace("N", "Z"), cstag))
+
+
 def qual_to_qscore(qual: str, midsv_tag: str) -> str:
     """Convert ascii quality to phred score.
     To adjust the same length as midsv tags, insertion is discarded and deletion is interpolated as -1.
@@ -157,6 +166,10 @@ def qual_to_qscore(qual: str, midsv_tag: str) -> str:
         if tag.startswith("-") or tag == "=N":
             qscore.append("-1")
             idx -= 1
+        elif tag.split("|")[-1].startswith("+"):  # Insertion at the end of the alignment
+            num_insertion = tag.count("+")
+            qscore.append("|".join(ascii_to_phred(ascii) for ascii in qual[idx : idx + num_insertion]))
+            idx += num_insertion - 1
         elif tag.startswith("+"):
             num_insertion = len(tag.split("|")) - 1
             insertion = []
@@ -182,7 +195,7 @@ def qual_to_qscore(qual: str, midsv_tag: str) -> str:
 
 def convert(samdict: list[dict[str, str | int]], qscore: bool = False) -> list[dict[str, str | int]]:
     for alignment in samdict:
-        alignment["MIDSV"] = cstag_to_midsv(alignment["CSTAG"])
+        alignment["MIDSV"] = mark_sequenced_n(alignment["CSTAG"])
         if qscore:
             alignment["QSCORE"] = qual_to_qscore(alignment["QUAL"], alignment["MIDSV"])
     return samdict
