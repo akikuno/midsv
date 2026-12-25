@@ -67,16 +67,19 @@ el.replaceWith(d);
             continue
         if alignment[2] == &#34;*&#34; or alignment[9] == &#34;*&#34;:
             continue
+        if int(alignment[1]) &amp; (0x4 | 0x100):
+            # An unmapped or secondary alignment is not a part of a split read
+            continue
 
         idx_cstag = None
-        for i, a in enumerate(alignment):
+        for i, a in enumerate(alignment[11:], 11):
             if a.startswith(&#34;cs:Z:&#34;) and not re.search(r&#34;:[0-9]+&#34;, alignment[i]):
                 idx_cstag = i
         if idx_cstag is None:
             continue
 
         alignments = dict(
-            QNAME=alignment[0].replace(&#34;,&#34;, &#34;_&#34;),
+            QNAME=alignment[0],
             FLAG=int(alignment[1]),
             RNAME=alignment[2],
             POS=int(alignment[3]),
@@ -89,16 +92,80 @@ el.replaceWith(d);
     return aligns</code></pre>
 </details>
 <div class="desc"><p>Extract mapped alignments from SAM</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[list[str]] | Iterator[list[str]]</code></dt>
 <dd>a list of lists of SAM format including CS tag</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, str | int]]</code></dt>
 <dd>a dictionary containing QNAME, RNAME, POS, QUAL, CSTAG and RLEN</dd>
 </dl></div>
+</dd>
+<dt id="midsv.formatter.attach_original_read"><code class="name flex">
+<span>def <span class="ident">attach_original_read</span></span>(<span>alignments: list[dict[str, str | int]]) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def attach_original_read(alignments: list[dict[str, str | int]]) -&gt; None:
+    &#34;&#34;&#34;
+    Attach the sequence of the original read to the split alignments.
+
+    The read bases between split alignments are necessary to describe an insertion or duplication.
+    Hard-clipped alignments do not contain the whole read, but the primary alignment of the same read does.
+    &#34;&#34;&#34;
+    grouped_alignments = {}
+    for alignment in alignments:
+        grouped_alignments.setdefault((alignment[&#34;QNAME&#34;], alignment[&#34;FLAG&#34;] &amp; 0xC0), []).append(alignment)
+    for group in grouped_alignments.values():
+        if len(group) == 1:
+            continue
+        for alignment in group:
+            if &#34;H&#34; in alignment[&#34;CIGAR&#34;]:
+                continue
+            read, qual = alignment[&#34;SEQ&#34;], alignment[&#34;QUAL&#34;]
+            if alignment[&#34;FLAG&#34;] &amp; 16:
+                read, qual = _complement_sequence(read)[::-1], qual[::-1]
+            for record in group:
+                record[&#34;READ&#34;], record[&#34;READ_QUAL&#34;] = read, qual
+            break</code></pre>
+</details>
+<div class="desc"><p>Attach the sequence of the original read to the split alignments.</p>
+<p>The read bases between split alignments are necessary to describe an insertion or duplication.
+Hard-clipped alignments do not contain the whole read, but the primary alignment of the same read does.</p></div>
+</dd>
+<dt id="midsv.formatter.calculate_query_interval"><code class="name flex">
+<span>def <span class="ident">calculate_query_interval</span></span>(<span>alignment: dict[str, int | str]) ‑> tuple[int, int, int]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def calculate_query_interval(alignment: dict[str, int | str]) -&gt; tuple[int, int, int]:
+    &#34;&#34;&#34;
+    Return the start and end (half-open) of the aligned bases on the original read, and the length of the read.
+
+    The clips in CIGAR are used because SEQ may be clipped.
+    &#34;&#34;&#34;
+    operations = [(int(cigar[:-1]), cigar[-1]) for cigar in split_cigar(alignment[&#34;CIGAR&#34;])]
+    if alignment[&#34;FLAG&#34;] &amp; 16:
+        operations.reverse()
+    start = 0
+    for length, operation in operations:
+        if operation not in &#34;SH&#34;:
+            break
+        start += length
+    end = start + sum(length for length, operation in operations if operation in &#34;MI=X&#34;)
+    read_length = sum(length for length, operation in operations if operation in &#34;MI=XSH&#34;)
+    return start, end, read_length</code></pre>
+</details>
+<div class="desc"><p>Return the start and end (half-open) of the aligned bases on the original read, and the length of the read.</p>
+<p>The clips in CIGAR are used because SEQ may be clipped.</p></div>
 </dd>
 <dt id="midsv.formatter.extract_sqheaders"><code class="name flex">
 <span>def <span class="ident">extract_sqheaders</span></span>(<span>sam: list[list[str]] | Iterator[list[str]]) ‑> dict[str, int]</span>
@@ -117,26 +184,51 @@ el.replaceWith(d);
     Returns:
         dict[str, int]: a dictionary containing (multiple) SN and LN
     &#34;&#34;&#34;
-    sqheaders = [s for s in sam if &#34;@SQ&#34; in s]
     header_snln = {}
-    for sqheader in sqheaders:
-        snln = [sq for sq in sqheader if re.search((&#34;SN:|LN:&#34;), sq)]
-        sn = snln[0].replace(&#34;SN:&#34;, &#34;&#34;)
-        ln = snln[1].replace(&#34;LN:&#34;, &#34;&#34;)
-        header_snln.update({sn: int(ln)})
+    for record in sam:
+        if record[0] != &#34;@SQ&#34;:
+            continue
+        # The order of the fields is arbitrary in the SAM specification
+        fields = {field[:2]: field[3:] for field in record[1:]}
+        header_snln[fields[&#34;SN&#34;]] = int(fields[&#34;LN&#34;])
     return header_snln</code></pre>
 </details>
 <div class="desc"><p>Extract SN (Reference sequence name) and LN (Reference sequence length) from SQ header</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[list[str]] | Iterator[list[str]]</code></dt>
 <dd>a list of lists of SAM format</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>dict[str, int]</code></dt>
 <dd>a dictionary containing (multiple) SN and LN</dd>
 </dl></div>
+</dd>
+<dt id="midsv.formatter.is_query_comparable"><code class="name flex">
+<span>def <span class="ident">is_query_comparable</span></span>(<span>alignments: list[dict[str, str | int]]) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def is_query_comparable(alignments: list[dict[str, str | int]]) -&gt; bool:
+    &#34;&#34;&#34;
+    Check if the positions on the read can be compared between alignments.
+
+    The positions are unknown when the clips are omitted, or when the alignments are from paired reads.
+    An alignment of the whole read has no clips.
+    &#34;&#34;&#34;
+    return (
+        any(&#34;S&#34; in alignment[&#34;CIGAR&#34;] or &#34;H&#34; in alignment[&#34;CIGAR&#34;] for alignment in alignments)
+        and len({calculate_query_interval(alignment)[2] for alignment in alignments}) == 1
+        and len({alignment[&#34;FLAG&#34;] &amp; 0xC0 for alignment in alignments}) == 1
+    )</code></pre>
+</details>
+<div class="desc"><p>Check if the positions on the read can be compared between alignments.</p>
+<p>The positions are unknown when the clips are omitted, or when the alignments are from paired reads.
+An alignment of the whole read has no clips.</p></div>
 </dd>
 <dt id="midsv.formatter.organize_alignments_to_dict"><code class="name flex">
 <span>def <span class="ident">organize_alignments_to_dict</span></span>(<span>sam: list[list[str]] | Iterator[list[str]]) ‑> list[dict[str, str | int]]</span>
@@ -156,19 +248,20 @@ el.replaceWith(d);
         list[dict[str, str | int]]: a dictionary containing QNAME, RNAME, POS, QUAL, CSTAG and RLEN
     &#34;&#34;&#34;
     aligns = alignments_to_dict(sam)
+    attach_original_read(aligns)
     aligns = remove_softclips(aligns)
     aligns = remove_resequence(aligns)
 
-    return sorted(aligns, key=lambda x: [x[&#34;QNAME&#34;], x[&#34;POS&#34;]])</code></pre>
+    return sorted(aligns, key=lambda x: (x[&#34;QNAME&#34;], x[&#34;RNAME&#34;], x[&#34;POS&#34;]))</code></pre>
 </details>
 <div class="desc"><p>Extract mapped alignments from SAM</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[list[str]] | Iterator[list[str]]</code></dt>
 <dd>a list of lists of SAM format including CS tag</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, str | int]]</code></dt>
 <dd>a dictionary containing QNAME, RNAME, POS, QUAL, CSTAG and RLEN</dd>
 </dl></div>
@@ -188,7 +281,8 @@ el.replaceWith(d);
     In contrast, the &#39;resequence&#39; is a sequencing error with the following characteristics:
     (1) The shorter reads that are completely included in the longer reads
     (2) Overlapped but not the same DNA sequence
-    The resequenced fragments will be discarded and the longest alignment will be retain.
+    The alignments included in another alignment on the reference or on the read are discarded.
+    When the overlapped sequences differ, only the longest alignment is retained.
     Example reads are in `tests/data/overlap/real_overlap.sam` and `tests/data/overlap/real_overlap2.sam`
 
     Args:
@@ -197,45 +291,29 @@ el.replaceWith(d);
     Returns:
         list[dict[str, str | int]]: disctionalized SAM with removed overlaped reads
     &#34;&#34;&#34;
-
-    def is_resequence(prev_read: dict[str, str | int], curr_read: dict[str, str | int]) -&gt; bool:
-        &#34;&#34;&#34;Check if the current read is a resequence of the previous read.&#34;&#34;&#34;
-        start_overlap = max(prev_read[&#34;POS&#34;], curr_read[&#34;POS&#34;])
-        end_overlap = min(_return_end_of_current_read(prev_read), _return_end_of_current_read(curr_read))
-
-        if prev_read[&#34;POS&#34;] &lt;= curr_read[&#34;POS&#34;] and _return_end_of_current_read(
-            prev_read
-        ) &gt;= _return_end_of_current_read(curr_read):
-            return True  # Completely contained
-
-        overlap_prev = prev_read[&#34;SEQ&#34;][start_overlap - prev_read[&#34;POS&#34;] : end_overlap - prev_read[&#34;POS&#34;]]
-        overlap_curr = curr_read[&#34;SEQ&#34;][start_overlap - curr_read[&#34;POS&#34;] : end_overlap - curr_read[&#34;POS&#34;]]
-
-        for prev_base, curr_base in zip(overlap_prev, overlap_curr):
-            if prev_base != &#34;=N&#34; and curr_base != &#34;=N&#34; and prev_base != curr_base:
-                return True  # Overlapped but different sequences
-
-        return False
-
-    alignments.sort(key=lambda x: x[&#34;QNAME&#34;])
-    grouped_alignments = groupby(alignments, key=lambda x: x[&#34;QNAME&#34;])
+    alignments.sort(key=lambda x: (x[&#34;QNAME&#34;], x[&#34;RNAME&#34;]))
+    grouped_alignments = groupby(alignments, key=lambda x: (x[&#34;QNAME&#34;], x[&#34;RNAME&#34;]))
     filtered_alignments = []
 
     for _, group in grouped_alignments:
-        group = sorted((_padding_n_to_sequence(alignment) for alignment in group), key=lambda x: x[&#34;POS&#34;])
+        group = _remove_alignments_within_another_on_read(list(group))
+        # The longer alignment comes first when the positions are the same
+        group = sorted(
+            (_padding_n_to_sequence(alignment) for alignment in group),
+            key=lambda x: (x[&#34;POS&#34;], -_count_aligned_bases(x)),
+        )
 
-        retained_alignments = []
-        longest_alignment = max(group, key=lambda x: len(x[&#34;SEQ&#34;]))
-
-        for i, alignment in enumerate(group):
-            if i == 0:
-                retained_alignments.append(alignment)
+        retained_alignments = [group[0]]
+        for alignment in group[1:]:
+            previous_alignment = retained_alignments[-1]
+            if _return_end_of_current_read(alignment) &lt;= _return_end_of_current_read(previous_alignment):
+                continue  # Completely contained
+            if _is_reread(previous_alignment, alignment):
+                retained_alignments[-1] = max(previous_alignment, alignment, key=_count_aligned_bases)
                 continue
-
-            if is_resequence(retained_alignments[-1], alignment):
-                retained_alignments = [longest_alignment]
+            if _is_resequence(previous_alignment, alignment):
+                retained_alignments = [max(group, key=_count_aligned_bases)]
                 break
-
             retained_alignments.append(alignment)
 
         filtered_alignments.extend(retained_alignments)
@@ -248,15 +326,16 @@ The 'realignments' is not sequencing errors, and it preserves the same sequence.
 In contrast, the 'resequence' is a sequencing error with the following characteristics:
 (1) The shorter reads that are completely included in the longer reads
 (2) Overlapped but not the same DNA sequence
-The resequenced fragments will be discarded and the longest alignment will be retain.
+The alignments included in another alignment on the reference or on the read are discarded.
+When the overlapped sequences differ, only the longest alignment is retained.
 Example reads are in <code>tests/data/overlap/real_overlap.sam</code> and <code>tests/data/overlap/real_overlap2.sam</code></p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>alignments</code></strong> :&ensp;<code>list[dict[str, str | int]]</code></dt>
 <dd>disctionalized alignments</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, str | int]]</code></dt>
 <dd>disctionalized SAM with removed overlaped reads</dd>
 </dl></div>
@@ -284,27 +363,29 @@ Example reads are in <code>tests/data/overlap/real_overlap.sam</code> and <code>
         if &#34;S&#34; not in cigar:
             alignments_softclips_removed.append(alignment)
             continue
-        cigar_split = split_cigar(cigar)
+        cigar_split = [operation for operation in split_cigar(cigar) if operation[-1] != &#34;H&#34;]
         left, right = cigar_split[0], cigar_split[-1]
         if &#34;S&#34; in left:
             left = int(left[:-1])
             alignment[&#34;SEQ&#34;] = alignment[&#34;SEQ&#34;][left:]
-            alignment[&#34;QUAL&#34;] = alignment[&#34;QUAL&#34;][left:]
+            if alignment[&#34;QUAL&#34;] != &#34;*&#34;:
+                alignment[&#34;QUAL&#34;] = alignment[&#34;QUAL&#34;][left:]
         if &#34;S&#34; in right:
             right = int(right[:-1])
             alignment[&#34;SEQ&#34;] = alignment[&#34;SEQ&#34;][:-right]
-            alignment[&#34;QUAL&#34;] = alignment[&#34;QUAL&#34;][:-right]
+            if alignment[&#34;QUAL&#34;] != &#34;*&#34;:
+                alignment[&#34;QUAL&#34;] = alignment[&#34;QUAL&#34;][:-right]
         alignments_softclips_removed.append(alignment)
     return alignments_softclips_removed</code></pre>
 </details>
 <div class="desc"><p>Remove softclip information from SEQ and QUAL.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>alignments</code></strong> :&ensp;<code>list[dict[str, str | int]]</code></dt>
 <dd>disctionalized alignments</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, str | int]]</code></dt>
 <dd>disctionalized SAM with trimmed softclips in QUAL</dd>
 </dl></div>
@@ -400,7 +481,10 @@ Example reads are in <code>tests/data/overlap/real_overlap.sam</code> and <code>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
 <li><code><a title="midsv.formatter.alignments_to_dict" href="#midsv.formatter.alignments_to_dict">alignments_to_dict</a></code></li>
+<li><code><a title="midsv.formatter.attach_original_read" href="#midsv.formatter.attach_original_read">attach_original_read</a></code></li>
+<li><code><a title="midsv.formatter.calculate_query_interval" href="#midsv.formatter.calculate_query_interval">calculate_query_interval</a></code></li>
 <li><code><a title="midsv.formatter.extract_sqheaders" href="#midsv.formatter.extract_sqheaders">extract_sqheaders</a></code></li>
+<li><code><a title="midsv.formatter.is_query_comparable" href="#midsv.formatter.is_query_comparable">is_query_comparable</a></code></li>
 <li><code><a title="midsv.formatter.organize_alignments_to_dict" href="#midsv.formatter.organize_alignments_to_dict">organize_alignments_to_dict</a></code></li>
 <li><code><a title="midsv.formatter.remove_resequence" href="#midsv.formatter.remove_resequence">remove_resequence</a></code></li>
 <li><code><a title="midsv.formatter.remove_softclips" href="#midsv.formatter.remove_softclips">remove_softclips</a></code></li>

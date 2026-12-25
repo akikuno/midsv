@@ -84,17 +84,17 @@ el.replaceWith(d);
     return alignments</code></pre>
 </details>
 <div class="desc"><p>Integrated function to perform MIDSV conversion.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>path_sam</code></strong> :&ensp;<code>str | Path</code></dt>
 <dd>Path of a SAM file.</dd>
 <dt><strong><code>qscore</code></strong> :&ensp;<code>bool</code>, optional</dt>
 <dd>Output QSCORE. Defaults to False.</dd>
 <dt><strong><code>keep</code></strong> :&ensp;<code>str | list[str]</code>, optional</dt>
 <dd>Subset of 'FLAG', 'POS', 'CIGAR', 'SEQ', 'QUAL', 'CSTAG' to keep. Defaults to None.</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, str]]</code></dt>
 <dd>Dictionary containing QNAME, RNAME, MIDSV, QSCORE, and fields specified by the keep argument.</dd>
 </dl></div>

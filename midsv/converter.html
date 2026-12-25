@@ -67,7 +67,7 @@ el.replaceWith(d);
 </summary>
 <pre><code class="python">def convert(samdict: list[dict[str, str | int]], qscore: bool = False) -&gt; list[dict[str, str | int]]:
     for alignment in samdict:
-        alignment[&#34;MIDSV&#34;] = cstag_to_midsv(alignment[&#34;CSTAG&#34;])
+        alignment[&#34;MIDSV&#34;] = mark_sequenced_n(alignment[&#34;CSTAG&#34;])
         if qscore:
             alignment[&#34;QSCORE&#34;] = qual_to_qscore(alignment[&#34;QUAL&#34;], alignment[&#34;MIDSV&#34;])
     return samdict</code></pre>
@@ -122,17 +122,18 @@ el.replaceWith(d);
     return &#34;,&#34;.join(cs.upper() for cs in midsv_converted)</code></pre>
 </details>
 <div class="desc"><p>Generate MIDSV, a comma-separated nucreotide sequence</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>cstag</code></strong> :&ensp;<code>str</code></dt>
 <dd>a long format cstag</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>str</code></dt>
 <dd>MIDSV</dd>
 </dl>
-<h2 id="examples">Examples</h2>
+<p>Examples
+-----=</p>
 <pre><code class="language-python-repl">&gt;&gt;&gt; cstag = &quot;cs:Z:=A+ttt=CC-aa=T*ag=TT&quot;
 &gt;&gt;&gt; convert.cstag_to_midsv(cstag)
 &quot;=A,+T|+T|+T|=C,=C,-A,-A,=T,*AG,=T,=T&quot;
@@ -141,6 +142,25 @@ el.replaceWith(d);
 &gt;&gt;&gt; convert.cstag_to_midsv(cstag)
 &quot;=A,=N,=N,=N,=N,=N,=N,=N,=N,=N,=N,=T&quot;
 </code></pre></div>
+</dd>
+<dt id="midsv.converter.mark_sequenced_n"><code class="name flex">
+<span>def <span class="ident">mark_sequenced_n</span></span>(<span>cstag: str) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def mark_sequenced_n(cstag: str) -&gt; str:
+    &#34;&#34;&#34;
+    Convert a cs tag to MIDSV in which N in the read is described as &#34;=Z&#34;.
+
+    N in the read has a quality score, but a spliced reference base, which is also described as &#34;=N&#34;, does not.
+    &#34;&#34;&#34;
+    return cstag_to_midsv(re.sub(r&#34;=[A-Za-z]+&#34;, lambda match: match[0].upper().replace(&#34;N&#34;, &#34;Z&#34;), cstag))</code></pre>
+</details>
+<div class="desc"><p>Convert a cs tag to MIDSV in which N in the read is described as "=Z".</p>
+<p>N in the read has a quality score, but a spliced reference base, which is also described as "=N", does not.</p></div>
 </dd>
 <dt id="midsv.converter.qual_to_qscore"><code class="name flex">
 <span>def <span class="ident">qual_to_qscore</span></span>(<span>qual: str, midsv_tag: str) ‑> str</span>
@@ -167,6 +187,10 @@ el.replaceWith(d);
         if tag.startswith(&#34;-&#34;) or tag == &#34;=N&#34;:
             qscore.append(&#34;-1&#34;)
             idx -= 1
+        elif tag.split(&#34;|&#34;)[-1].startswith(&#34;+&#34;):  # Insertion at the end of the alignment
+            num_insertion = tag.count(&#34;+&#34;)
+            qscore.append(&#34;|&#34;.join(ascii_to_phred(ascii) for ascii in qual[idx : idx + num_insertion]))
+            idx += num_insertion - 1
         elif tag.startswith(&#34;+&#34;):
             num_insertion = len(tag.split(&#34;|&#34;)) - 1
             insertion = []
@@ -186,15 +210,15 @@ el.replaceWith(d);
 </details>
 <div class="desc"><p>Convert ascii quality to phred score.
 To adjust the same length as midsv tags, insertion is discarded and deletion is interpolated as -1.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>qual</code></strong> :&ensp;<code>str</code></dt>
 <dd>QUAL in SAM format</dd>
 <dt><strong><code>midsv_tag</code></strong> :&ensp;<code>str</code></dt>
 <dd>midsv_tag</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>str</code></dt>
 <dd>Phred quality score with indel compensation ('-1' is assigned to the deletion loci.)</dd>
 </dl></div>
@@ -230,17 +254,18 @@ To adjust the same length as midsv tags, insertion is discarded and deletion is 
     return cstag_splitted</code></pre>
 </details>
 <div class="desc"><p>Split cstag</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>cstag</code></strong> :&ensp;<code>str</code></dt>
 <dd>a string of CS tags</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[str]</code></dt>
 <dd>splitted CS tags</dd>
 </dl>
-<h2 id="example">Example</h2>
+<p>Example
+-----=</p>
 <pre><code class="language-python-repl">&gt;&gt;&gt; from midsv import convert
 &gt;&gt;&gt; cstag = &quot;cs:Z:=ACGT*ag=C-g=T+t=ACGT&quot;
 &gt;&gt;&gt; convert.split_cstag(cstag)
@@ -263,10 +288,11 @@ To adjust the same length as midsv tags, insertion is discarded and deletion is 
 </ul>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
-<ul class="">
+<ul class="two-column">
 <li><code><a title="midsv.converter.ascii_to_phred" href="#midsv.converter.ascii_to_phred">ascii_to_phred</a></code></li>
 <li><code><a title="midsv.converter.convert" href="#midsv.converter.convert">convert</a></code></li>
 <li><code><a title="midsv.converter.cstag_to_midsv" href="#midsv.converter.cstag_to_midsv">cstag_to_midsv</a></code></li>
+<li><code><a title="midsv.converter.mark_sequenced_n" href="#midsv.converter.mark_sequenced_n">mark_sequenced_n</a></code></li>
 <li><code><a title="midsv.converter.qual_to_qscore" href="#midsv.converter.qual_to_qscore">qual_to_qscore</a></code></li>
 <li><code><a title="midsv.converter.split_cstag" href="#midsv.converter.split_cstag">split_cstag</a></code></li>
 </ul>

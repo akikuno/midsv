@@ -86,8 +86,11 @@ el.replaceWith(d);
         if alignment[0].startswith(&#34;@&#34;):
             continue
 
-        if len(alignment) &lt; 10:
-            raise ValueError(&#34;Alignment may not be SAM format because it has less than 10 columns&#34;)
+        if len(alignment) &lt; 11:
+            raise ValueError(&#34;Alignment may not be SAM format because it has less than 11 columns&#34;)
+
+        if int(alignment[1]) &amp; (0x4 | 0x100):  # Unmapped or secondary alignment
+            continue
 
         if alignment[2] == &#34;*&#34; or alignment[9] == &#34;*&#34;:  # No alignment of reads
             continue
@@ -97,7 +100,7 @@ el.replaceWith(d);
             raise ValueError(&#34;Input does not have QUAL information&#34;)
 
         idx_cstag = None
-        for i, a in enumerate(alignment):
+        for i, a in enumerate(alignment[11:], 11):
             if a.startswith(&#34;cs:Z:&#34;) and not re.search(r&#34;:[0-9]+&#34;, alignment[i]):
                 idx_cstag = i
                 break
@@ -108,8 +111,9 @@ el.replaceWith(d);
         raise ValueError(&#34;No alignment information&#34;)</code></pre>
 </details>
 <div class="desc"><p>Check alignments are mapped and have long-formatted cs tag</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[list[str]]</code></dt>
 <dd>a list of lists of SAM format including CS tag</dd>
 </dl></div>
@@ -129,13 +133,13 @@ el.replaceWith(d);
         sam (list[list[str]] | Iterator[list[str]]): a list of lists of SAM format
 
     &#34;&#34;&#34;
-    sqheaders = [s for s in sam if &#34;@SQ&#34; in s]
-    if not sqheaders:
+    if not any(record[0] == &#34;@SQ&#34; for record in sam):
         raise ValueError(&#34;Input does not have @SQ header&#34;)</code></pre>
 </details>
 <div class="desc"><p>Check headers containing SN (Reference sequence name) and LN (Reference sequence length)</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[list[str]] | Iterator[list[str]]</code></dt>
 <dd>a list of lists of SAM format</dd>
 </dl></div>
@@ -162,8 +166,9 @@ el.replaceWith(d);
     sam_alignments(io.read_sam(path_sam), qscore)</code></pre>
 </details>
 <div class="desc"><p>Check headers containing SN (Reference sequence name) and LN (Reference sequence length)</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[list[str]] | Iterator[list[str]]</code></dt>
 <dd>a list of lists of SAM format</dd>
 </dl></div>

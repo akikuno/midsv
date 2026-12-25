@@ -131,7 +131,7 @@ or use <a href="https://github.com/akikuno/cstag"><code>cstag</code></a> tool to
 </tr>
 </tbody>
 </table>
-<p><code>QSCORE</code> uses <code>-1</code> for deletions or unknown nucleotides.</p>
+<p><code>QSCORE</code> uses <code>-1</code> for deletions or unknown nucleotides. N in the read has a quality score. In <code>MIDSV</code>, it is <code>=N</code> when the reference is also N, and a substitution such as <code>*AN</code> otherwise.</p>
 <p>As with <code>MIDSV</code>, <code>QSCORE</code> uses <code>|</code> to separate quality scores in insertion sites.</p>
 <h1 id="usage">📘Usage</h1>
 <pre><code class="language-python">midsv.transform(
@@ -262,7 +262,7 @@ from midsv.io import write_vcf
 alignments = transform(&quot;examples/example_indels.sam&quot;, qscore=False)
 write_vcf(alignments, &quot;variants.vcf&quot;, large_sv_threshold=50)
 </code></pre>
-<p><code><a title="midsv.io.write_vcf" href="io.html#midsv.io.write_vcf">write_vcf()</a></code> writes MIDSV output to VCF and supports insertion, deletion, substitution, large insertion, large deletion, and inversion. Insertions longer than <code>large_sv_threshold</code> are emitted as symbolic <code>&lt;INS&gt;</code>, large deletions (or <code>=N</code> padding) use <code>&lt;DEL&gt;</code>, and inversions use <code>&lt;INV&gt;</code>. The INFO field includes <code>TYPE</code> or <code>SVTYPE</code>, <code>SVLEN</code>, <code>SEQ</code>, and <code>QNAME</code>.</p>
+<p><code><a title="midsv.io.write_vcf" href="io.html#midsv.io.write_vcf">write_vcf()</a></code> writes MIDSV output to VCF and supports insertion, deletion, substitution, large insertion, large deletion, and inversion. Insertions longer than <code>large_sv_threshold</code> are emitted as symbolic <code>&lt;INS&gt;</code>, deletions (including <code>=N</code> between split alignments) use <code>&lt;DEL&gt;</code>, and inversions use <code>&lt;INV&gt;</code>. Consecutive insertions and deletions are written as a single record with explicit <code>REF</code> and <code>ALT</code> (<code>TYPE=DELINS</code>). <code>=N</code> at either end is not reported because these bases were not sequenced. The INFO field includes <code>TYPE</code> or <code>SVTYPE</code>, and <code>QNAME</code>, with <code>SEQ</code> and <code>END</code> when applicable. <code>SVLEN</code> is written only for the symbolic alleles <code>&lt;INS&gt;</code> and <code>&lt;DEL&gt;</code>; for the other records, it is the difference in length between <code>ALT</code> and <code>REF</code>. The records follow VCFv4.3: <code>POS</code> is the base preceding an insertion, deletion, or inversion. Events at the first base are written with explicit <code>REF</code> and <code>ALT</code> including the following base.</p>
 </section>
 <section>
 <h2 class="section-title" id="header-submodules">Sub-modules</h2>
@@ -338,17 +338,17 @@ write_vcf(alignments, &quot;variants.vcf&quot;, large_sv_threshold=50)
     return alignments</code></pre>
 </details>
 <div class="desc"><p>Integrated function to perform MIDSV conversion.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>path_sam</code></strong> :&ensp;<code>str | Path</code></dt>
 <dd>Path of a SAM file.</dd>
 <dt><strong><code>qscore</code></strong> :&ensp;<code>bool</code>, optional</dt>
 <dd>Output QSCORE. Defaults to False.</dd>
 <dt><strong><code>keep</code></strong> :&ensp;<code>str | list[str]</code>, optional</dt>
 <dd>Subset of 'FLAG', 'POS', 'CIGAR', 'SEQ', 'QUAL', 'CSTAG' to keep. Defaults to None.</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, str]]</code></dt>
 <dd>Dictionary containing QNAME, RNAME, MIDSV, QSCORE, and fields specified by the keep argument.</dd>
 </dl></div>

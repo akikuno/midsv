@@ -68,10 +68,13 @@ el.replaceWith(d);
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def read_sam(path_sam: str | Path) -&gt; Iterator[list[str]]:
-    sam = Path(path_sam).read_text().strip().split(&#34;\n&#34;)
-    return (s.split(&#34;\t&#34;) for s in sam)</code></pre>
+    &#34;&#34;&#34;Yield SAM records one by one, without loading the whole file into memory.&#34;&#34;&#34;
+    path_sam = Path(path_sam)
+    if not path_sam.exists():
+        raise FileNotFoundError(f&#34;{path_sam} is not found&#34;)
+    return _iterate_sam(path_sam)</code></pre>
 </details>
-<div class="desc"></div>
+<div class="desc"><p>Yield SAM records one by one, without loading the whole file into memory.</p></div>
 </dd>
 <dt id="midsv.io.write_jsonl"><code class="name flex">
 <span>def <span class="ident">write_jsonl</span></span>(<span>dicts: list[dict[str, str]], path_output: str | Path)</span>
@@ -98,7 +101,7 @@ el.replaceWith(d);
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def write_vcf(alignments: list[dict[str, str | int]], path_output: str | Path, large_sv_threshold: int = 50) -&gt; None:
-    &#34;&#34;&#34;Export MIDSV alignments to VCF format.
+    &#34;&#34;&#34;Export MIDSV alignments to VCF format (VCFv4.3).
 
     Args:
         alignments (list[dict[str, str | int]]): Output of midsv.transform including MIDSV.
@@ -106,38 +109,28 @@ el.replaceWith(d);
         large_sv_threshold (int, optional): Insertions longer than this use symbolic ALT. Defaults to 50.
     &#34;&#34;&#34;
     records: list[dict[str, object]] = []
+    contigs: dict[str, int] = {}
     for alignment in alignments:
+        contigs.setdefault(str(alignment[&#34;RNAME&#34;]), str(alignment[&#34;MIDSV&#34;]).count(&#34;,&#34;) + 1)
         records.extend(_alignment_to_vcf_records(alignment, large_sv_threshold))
 
-    for order, record in enumerate(records):
-        record[&#34;_order&#34;] = order
+    contig_order = {name: i for i, name in enumerate(contigs)}
+    records.sort(key=lambda r: (contig_order[r[&#34;CHROM&#34;]], r[&#34;POS&#34;]))
 
-    records.sort(key=lambda r: (r[&#34;CHROM&#34;], r[&#34;POS&#34;], r[&#34;_order&#34;]))
-
-    with open(path_output, &#34;w&#34;) as f:
+    with open(path_output, &#34;w&#34;, encoding=&#34;utf-8&#34;, newline=&#34;\n&#34;) as f:
         f.write(&#34;##fileformat=VCFv4.3\n&#34;)
+        for line in VCF_HEADER_LINES:
+            f.write(f&#34;{line}\n&#34;)
+        for name, length in contigs.items():
+            f.write(f&#34;##contig=&lt;ID={name},length={length}&gt;\n&#34;)
         f.write(&#34;#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n&#34;)
-        for record in records:
-            info = record.get(&#34;INFO&#34;, {})
-            if isinstance(info, dict) and &#34;END&#34; not in info:
-                svtype = info.get(&#34;SVTYPE&#34;) or info.get(&#34;TYPE&#34;)
-                if svtype == &#34;DEL&#34;:
-                    svlen = info.get(&#34;SVLEN&#34;)
-                    if svlen is not None:
-                        try:
-                            svlen_int = int(svlen)
-                        except (TypeError, ValueError):
-                            svlen_int = None
-                        if svlen_int is not None:
-                            info[&#34;END&#34;] = int(record[&#34;POS&#34;]) + abs(svlen_int) - 1
-            info_str = _format_info(record[&#34;INFO&#34;])
-            f.write(
-                f&#34;{record[&#39;CHROM&#39;]}\t{record[&#39;POS&#39;]}\t.\t{record[&#39;REF&#39;]}\t{record[&#39;ALT&#39;]}\t.\tPASS\t{info_str}\n&#34;
-            )</code></pre>
+        for r in records:
+            f.write(f&#34;{r[&#39;CHROM&#39;]}\t{r[&#39;POS&#39;]}\t.\t{r[&#39;REF&#39;]}\t{r[&#39;ALT&#39;]}\t.\tPASS\t{_format_info(r[&#39;INFO&#39;])}\n&#34;)</code></pre>
 </details>
-<div class="desc"><p>Export MIDSV alignments to VCF format.</p>
-<h2 id="args">Args</h2>
+<div class="desc"><p>Export MIDSV alignments to VCF format (VCFv4.3).</p>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>alignments</code></strong> :&ensp;<code>list[dict[str, str | int]]</code></dt>
 <dd>Output of midsv.transform including MIDSV.</dd>
 <dt><strong><code>path_output</code></strong> :&ensp;<code>str | Path</code></dt>

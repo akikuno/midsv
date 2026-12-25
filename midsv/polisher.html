@@ -44,51 +44,41 @@ el.replaceWith(d);
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
-<dt id="midsv.polisher.calculate_microhomology"><code class="name flex">
-<span>def <span class="ident">calculate_microhomology</span></span>(<span>previous_alignment: dict[str, int | str],<br>current_alignment: dict[str, int | str]) ‑> int</span>
+<dt id="midsv.polisher.add_insertion_between_alignments"><code class="name flex">
+<span>def <span class="ident">add_insertion_between_alignments</span></span>(<span>alignment: dict[str, int | str], read: str, read_qual: str, start: int, end: int) ‑> None</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def calculate_microhomology(previous_alignment: dict[str, int | str], current_alignment: dict[str, int | str]) -&gt; int:
-    &#34;&#34;&#34;Calculate the length of microhomology between two alignments.&#34;&#34;&#34;
-    previous_midsv = previous_alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
-    current_midsv = current_alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
-    if &#34;QSCORE&#34; in current_alignment:
-        previous_qscore = previous_alignment[&#34;QSCORE&#34;].split(&#34;,&#34;)
-        current_qscore = current_alignment[&#34;QSCORE&#34;].split(&#34;,&#34;)
-
-    num_microhomology = 0
-    min_length = min(len(previous_midsv), len(current_midsv))
-    for i in range(1, len(current_midsv) + 1):
-        if i == min_length + 1:
-            break
-        prev_index = len(previous_midsv) - i
-        if previous_midsv[prev_index:] == current_midsv[:i]:
-            if &#34;QSCORE&#34; in current_alignment and previous_qscore[prev_index:] != current_qscore[:i]:
-                break
-            num_microhomology = i
-    return num_microhomology</code></pre>
+<pre><code class="python">def add_insertion_between_alignments(
+    alignment: dict[str, int | str], read: str, read_qual: str, start: int, end: int
+) -&gt; None:
+    &#34;&#34;&#34;Add read[start:end] as an insertion before the first base of an alignment.&#34;&#34;&#34;
+    insertion = &#34;|&#34;.join(f&#34;+{base}&#34; for base in read[start:end].upper())
+    alignment[&#34;MIDSV&#34;] = f&#34;{insertion}|{alignment[&#39;MIDSV&#39;]}&#34;
+    if &#34;QSCORE&#34; in alignment:
+        scores = &#34;|&#34;.join(ascii_to_phred(ascii) for ascii in read_qual[start:end])
+        alignment[&#34;QSCORE&#34;] = f&#34;{scores}|{alignment[&#39;QSCORE&#39;]}&#34;</code></pre>
 </details>
-<div class="desc"><p>Calculate the length of microhomology between two alignments.</p></div>
+<div class="desc"><p>Add read[start:end] as an insertion before the first base of an alignment.</p></div>
 </dd>
-<dt id="midsv.polisher.fill_gap"><code class="name flex">
-<span>def <span class="ident">fill_gap</span></span>(<span>sam_template: dict[str, int | str], gap: int) ‑> None</span>
+<dt id="midsv.polisher.count_query_bases"><code class="name flex">
+<span>def <span class="ident">count_query_bases</span></span>(<span>token: str) ‑> int</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def fill_gap(sam_template: dict[str, int | str], gap: int) -&gt; None:
-    &#34;&#34;&#34;Fill the gap between alignments with unknown nucleotides.&#34;&#34;&#34;
-    sam_template[&#34;MIDSV&#34;] += &#34;,=N&#34; * gap
-    if &#34;QSCORE&#34; in sam_template:
-        sam_template[&#34;QSCORE&#34;] += &#34;,-1&#34; * gap</code></pre>
+<pre><code class="python">def count_query_bases(token: str) -&gt; int:
+    &#34;&#34;&#34;Count the read bases in a MIDSV token.&#34;&#34;&#34;
+    num_insertion = token.count(&#34;+&#34;)
+    has_anchor_base = token.split(&#34;|&#34;)[-1][0] not in &#34;+-&#34; and token.split(&#34;|&#34;)[-1] != &#34;=N&#34;
+    return num_insertion + has_anchor_base</code></pre>
 </details>
-<div class="desc"><p>Fill the gap between alignments with unknown nucleotides.</p></div>
+<div class="desc"><p>Count the read bases in a MIDSV token.</p></div>
 </dd>
 <dt id="midsv.polisher.is_forward_strand"><code class="name flex">
 <span>def <span class="ident">is_forward_strand</span></span>(<span>flag: int) ‑> bool</span>
@@ -134,50 +124,116 @@ bool: True if the read is mapped to the forward strand, False otherwise.</p></di
     Returns:
         list[dict[str, int | str]]: SAM with joined splitted reads to single read
     &#34;&#34;&#34;
-    sam_sorted = sorted(alignments, key=lambda x: [x[&#34;QNAME&#34;], x[&#34;POS&#34;]])
-    sam_groupby = groupby(sam_sorted, key=lambda x: x[&#34;QNAME&#34;])
-    sam_merged = []
-
-    for *_, records in sam_groupby:
-        records = list(records)
-        if len(records) == 1:
-            sam_merged.append(records[0])
-            continue
-
-        sam_template = deepcopy(records[0])
-        first_strand = is_forward_strand(sam_template[&#34;FLAG&#34;])
-
-        for i, current_alignment in enumerate(records[1:], start=1):
-            process_inversion(current_alignment, first_strand)
-
-            previous_alignment = records[i - 1]
-            num_microhomology = calculate_microhomology(previous_alignment, current_alignment)
-            remove_microhomology(current_alignment, num_microhomology)
-
-            previous_end = previous_alignment[&#34;POS&#34;] + len(previous_alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)) - 1
-            current_start = current_alignment[&#34;POS&#34;] - 1
-
-            fill_gap(sam_template, current_start - previous_end)
-
-            sam_template[&#34;MIDSV&#34;] += &#34;,&#34; + current_alignment[&#34;MIDSV&#34;]
-            if &#34;QSCORE&#34; in sam_template:
-                sam_template[&#34;QSCORE&#34;] += &#34;,&#34; + current_alignment[&#34;QSCORE&#34;]
-
-        sam_merged.append(sam_template)
-
-    return sam_merged</code></pre>
+    sam_sorted = sorted(alignments, key=lambda x: (x[&#34;QNAME&#34;], x[&#34;RNAME&#34;], x[&#34;POS&#34;]))
+    sam_groupby = groupby(sam_sorted, key=lambda x: (x[&#34;QNAME&#34;], x[&#34;RNAME&#34;]))
+    return [merge_alignments_of_a_read(list(records)) for _, records in sam_groupby]</code></pre>
 </details>
 <div class="desc"><p>Merge splitted reads including large deletion or inversion.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>alignments</code></strong> :&ensp;<code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, int | str]]</code></dt>
 <dd>SAM with joined splitted reads to single read</dd>
 </dl></div>
+</dd>
+<dt id="midsv.polisher.merge_alignments_of_a_read"><code class="name flex">
+<span>def <span class="ident">merge_alignments_of_a_read</span></span>(<span>records: list[dict[str, int | str]]) ‑> dict[str, int | str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def merge_alignments_of_a_read(records: list[dict[str, int | str]]) -&gt; dict[str, int | str]:
+    &#34;&#34;&#34;
+    Merge split alignments of a read on a reference.
+
+    - Each reference base corresponds to a single MIDSV token, and each read base is used only once.
+    - The reference bases between alignments are described as &#34;=N&#34;.
+    - The read bases between alignments are described as an insertion. Otherwise, inserted bases at the junction
+      are lost, and a read with a large insertion or duplication looks the same as a read without mutations.
+      The inserted bases before an inversion are described in uppercase (e.g. &#34;+G|=t&#34;).
+    &#34;&#34;&#34;
+    query_intervals = []
+    for record in records:
+        start, end, length = calculate_query_interval(record)
+        num_removed = remove_unanchored_insertion(record)
+        if is_forward_strand(record[&#34;FLAG&#34;]):
+            query_intervals.append((start, end - num_removed, length))
+        else:
+            query_intervals.append((start + num_removed, end, length))
+
+    template = records[0]
+    is_forward_template = is_forward_strand(template[&#34;FLAG&#34;])
+    is_query_available = is_query_comparable(records)
+
+    read, read_qual = template.get(&#34;READ&#34;, &#34;&#34;), template.get(&#34;READ_QUAL&#34;, &#34;&#34;)
+    read_length = query_intervals[0][2]
+    if not is_forward_template:
+        # Use the coordinates on the strand of the template
+        query_intervals = [(read_length - end, read_length - start, length) for start, end, length in query_intervals]
+        read, read_qual = _complement_sequence(read)[::-1], read_qual[::-1]
+
+    is_read_available = len(read) == read_length and (&#34;QSCORE&#34; not in template or len(read_qual) == read_length)
+
+    # All alignments are trimmed first, because the bases to be inserted depend on what the later alignments retain
+    placed_intervals = [query_intervals[0][:2]]
+    retained_records = []
+    next_position = template[&#34;POS&#34;] + len(template[&#34;MIDSV&#34;].split(&#34;,&#34;))
+    for record, (start, end, _) in zip(records[1:], query_intervals[1:]):
+        interval = (start, end)
+        is_reversed = is_forward_strand(record[&#34;FLAG&#34;]) is not is_forward_template
+
+        if is_query_available:
+            for placed_interval in placed_intervals:
+                if record[&#34;MIDSV&#34;]:
+                    interval = trim_query_overlap(placed_interval, interval, record, is_reversed)
+        if not record[&#34;MIDSV&#34;]:
+            continue
+        num_overlap = next_position - record[&#34;POS&#34;]
+        if num_overlap &gt; 0:
+            interval = trim_reference_overlap(num_overlap, interval, record, is_reversed)
+        if not record[&#34;MIDSV&#34;]:
+            continue
+
+        retained_records.append((record, record[&#34;POS&#34;] - next_position))
+        next_position = record[&#34;POS&#34;] + len(record[&#34;MIDSV&#34;].split(&#34;,&#34;))
+        placed_intervals.append(interval)
+
+    merged = {key: [template[key]] for key in (&#34;MIDSV&#34;, &#34;QSCORE&#34;) if key in template}
+    for i, (record, gap) in enumerate(retained_records, 1):
+        process_inversion(record, is_forward_template)
+
+        if is_query_available and is_read_available:
+            last_end = max(end for _, end in placed_intervals[:i])
+            # The bases can belong to a later alignment when the order on the read differs from the reference
+            insertion_end = min(
+                start for j, (start, end) in enumerate(placed_intervals) if j == i or (j &gt; i and end &gt; last_end)
+            )
+            if insertion_end &gt; last_end:
+                add_insertion_between_alignments(record, read, read_qual, last_end, insertion_end)
+
+        for key, padding in ((&#34;MIDSV&#34;, &#34;=N&#34;), (&#34;QSCORE&#34;, &#34;-1&#34;)):
+            if key in merged:
+                merged[key].extend([padding] * gap)
+                merged[key].append(record[key])
+
+    for key, values in merged.items():
+        template[key] = &#34;,&#34;.join(values)
+    return template</code></pre>
+</details>
+<div class="desc"><p>Merge split alignments of a read on a reference.</p>
+<ul>
+<li>Each reference base corresponds to a single MIDSV token, and each read base is used only once.</li>
+<li>The reference bases between alignments are described as "=N".</li>
+<li>The read bases between alignments are described as an insertion. Otherwise, inserted bases at the junction
+are lost, and a read with a large insertion or duplication looks the same as a read without mutations.
+The inserted bases before an inversion are described in uppercase (e.g. "+G|=t").</li>
+</ul></div>
 </dd>
 <dt id="midsv.polisher.pad"><code class="name flex">
 <span>def <span class="ident">pad</span></span>(<span>alignments: list[dict[str, int | str]], sqheaders: dict[str, int]) ‑> list[dict[str, str | int]]</span>
@@ -214,15 +270,15 @@ bool: True if the read is mapped to the forward strand, False otherwise.</p></di
     return alignments_padding</code></pre>
 </details>
 <div class="desc"><p>Padding left and right flanks as "=" in MIDSV, "-1" in QUAL</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM</dd>
 <dt><strong><code>sqheaders</code></strong> :&ensp;<code>dict[str, int]</code></dt>
 <dd>dictionary as {SQ:LN}</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM with padding as "=N" in MIDSV and CSSPLIT, and "-1" in QUAL</dd>
 </dl></div>
@@ -250,19 +306,24 @@ bool: True if the read is mapped to the forward strand, False otherwise.</p></di
     alignments_polished = merge(alignments)
     alignments_polished = pad(alignments_polished, sqheaders)
     alignments_polished = remove_different_length(alignments_polished, sqheaders)
+    for alignment in alignments_polished:
+        # &#34;=Z&#34; is N in the read, which is distinguished from the reference bases without read bases until here
+        alignment[&#34;MIDSV&#34;] = alignment[&#34;MIDSV&#34;].replace(&#34;=Z&#34;, &#34;=N&#34;).replace(&#34;=z&#34;, &#34;=n&#34;)
     return select(alignments_polished, keep)</code></pre>
 </details>
 <div class="desc"><p>Polish SAM by merging splitted reads, padding, removing different length, and selecting fields</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>alignments</code></strong> :&ensp;<code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM</dd>
 <dt><strong><code>sqheaders</code></strong> :&ensp;<code>dict[str, int]</code></dt>
 <dd>dictionary as {SQ:LN}</dd>
 </dl>
 <p>keep (list(str), optional): Subset of ['FLAG', 'POS', 'SEQ', 'QUAL', 'CIGAR', 'CSTAG'] to keep. Defaults to None.</p>
-<h2 id="returns">Returns</h2>
 <dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, int | str]]</code></dt>
 <dd>polished SAM</dd>
 </dl></div>
@@ -312,39 +373,41 @@ bool: True if the read is mapped to the forward strand, False otherwise.</p></di
     return alignments_filtered</code></pre>
 </details>
 <div class="desc"><p>remove different sequence length of the reference</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>sam</code></strong> :&ensp;<code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM</dd>
 <dt><strong><code>sqheaders</code></strong> :&ensp;<code>dict[str, int]</code></dt>
 <dd>dictionary as {SQ:LN}</dd>
-</dl>
-<h2 id="returns">Returns</h2>
-<dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, int | str]]</code></dt>
 <dd>filtered SAM by different sequence length of the reference</dd>
 </dl></div>
 </dd>
-<dt id="midsv.polisher.remove_microhomology"><code class="name flex">
-<span>def <span class="ident">remove_microhomology</span></span>(<span>current_alignment: dict[str, str], num_microhomology: int) ‑> None</span>
+<dt id="midsv.polisher.remove_unanchored_insertion"><code class="name flex">
+<span>def <span class="ident">remove_unanchored_insertion</span></span>(<span>alignment: dict[str, int | str]) ‑> int</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def remove_microhomology(current_alignment: dict[str, str], num_microhomology: int) -&gt; None:
-    &#34;&#34;&#34;Remove microhomology and update the current alignment.&#34;&#34;&#34;
-    current_midsv = current_alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
-    current_alignment[&#34;MIDSV&#34;] = &#34;,&#34;.join(current_midsv[num_microhomology:])
+<pre><code class="python">def remove_unanchored_insertion(alignment: dict[str, int | str]) -&gt; int:
+    &#34;&#34;&#34;
+    Remove an insertion after the last aligned base because it has no reference base to be anchored.
 
-    if &#34;QSCORE&#34; in current_alignment:
-        current_qscore = current_alignment[&#34;QSCORE&#34;].split(&#34;,&#34;)
-        current_alignment[&#34;QSCORE&#34;] = &#34;,&#34;.join(current_qscore[num_microhomology:])
-
-    current_alignment[&#34;POS&#34;] += num_microhomology</code></pre>
+    Return the number of removed read bases.
+    &#34;&#34;&#34;
+    midsv = alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
+    if not midsv[-1].split(&#34;|&#34;)[-1].startswith(&#34;+&#34;):
+        return 0
+    _slice_alignment(alignment, 0, len(midsv) - 1)
+    return midsv[-1].count(&#34;+&#34;)</code></pre>
 </details>
-<div class="desc"><p>Remove microhomology and update the current alignment.</p></div>
+<div class="desc"><p>Remove an insertion after the last aligned base because it has no reference base to be anchored.</p>
+<p>Return the number of removed read bases.</p></div>
 </dd>
 <dt id="midsv.polisher.select"><code class="name flex">
 <span>def <span class="ident">select</span></span>(<span>alignments: list[dict[str, int | str]], keep: list[str] = None) ‑> list[dict[str, str | int]]</span>
@@ -369,21 +432,143 @@ bool: True if the read is mapped to the forward strand, False otherwise.</p></di
     for record in alignments:
         for key in keys_to_delete:
             record.pop(key)
+        record.pop(&#34;READ&#34;, None)
+        record.pop(&#34;READ_QUAL&#34;, None)
         selected.append(record)
     return selected</code></pre>
 </details>
 <div class="desc"><p>Select QNAME, RNAME, MIDSV, CSSPLIT and QSCORE</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>alignments</code></strong> :&ensp;<code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM</dd>
 </dl>
 <p>keep (list(str), optional): Subset of ['FLAG', 'POS', 'SEQ', 'QUAL', 'CIGAR', 'CSTAG'] to keep. Defaults to None.</p>
-<h2 id="returns">Returns</h2>
 <dl>
+<dt>Returns</dt>
+<dt>-----=</dt>
 <dt><code>list[dict[str, int | str]]</code></dt>
 <dd>dictionarized SAM of QNAME, RNAME, MIDSV, CSSPLIT and QSCORE</dd>
 </dl></div>
+</dd>
+<dt id="midsv.polisher.trim_end"><code class="name flex">
+<span>def <span class="ident">trim_end</span></span>(<span>alignment: dict[str, int | str], num_query: int) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def trim_end(alignment: dict[str, int | str], num_query: int) -&gt; int:
+    &#34;&#34;&#34;
+    Remove at least `num_query` read bases from the end of an alignment on the reference.
+
+    An insertion is removed with the following base because it has no base to be anchored.
+    Return the number of removed read bases.
+    &#34;&#34;&#34;
+    midsv = alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
+    num_retained = len(midsv)
+    num_trimmed = 0
+    while num_retained and num_trimmed &lt; num_query:
+        num_retained -= 1
+        num_trimmed += count_query_bases(midsv[num_retained])
+    _slice_alignment(alignment, 0, num_retained)
+    return num_trimmed</code></pre>
+</details>
+<div class="desc"><p>Remove at least <code>num_query</code> read bases from the end of an alignment on the reference.</p>
+<p>An insertion is removed with the following base because it has no base to be anchored.
+Return the number of removed read bases.</p></div>
+</dd>
+<dt id="midsv.polisher.trim_query_overlap"><code class="name flex">
+<span>def <span class="ident">trim_query_overlap</span></span>(<span>placed_interval: tuple[int, int],<br>interval: tuple[int, int],<br>alignment: dict[str, int | str],<br>is_reversed: bool) ‑> tuple[int, int]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def trim_query_overlap(
+    placed_interval: tuple[int, int], interval: tuple[int, int], alignment: dict[str, int | str], is_reversed: bool
+) -&gt; tuple[int, int]:
+    &#34;&#34;&#34;
+    Remove the read bases that are already placed by another alignment.
+
+    `is_reversed` is True when the start of the alignment on the reference is the end on the read.
+    Return the interval of the retained read bases.
+    &#34;&#34;&#34;
+    start, end = interval
+    placed_start, placed_end = placed_interval
+    if placed_start &lt;= start &lt; placed_end:
+        num_overlap = min(placed_end, end) - start
+        start += trim_end(alignment, num_overlap) if is_reversed else trim_start(alignment, num_overlap)
+    elif placed_start &lt; end &lt;= placed_end:
+        num_overlap = end - placed_start
+        end -= trim_start(alignment, num_overlap) if is_reversed else trim_end(alignment, num_overlap)
+    return start, end</code></pre>
+</details>
+<div class="desc"><p>Remove the read bases that are already placed by another alignment.</p>
+<p><code>is_reversed</code> is True when the start of the alignment on the reference is the end on the read.
+Return the interval of the retained read bases.</p></div>
+</dd>
+<dt id="midsv.polisher.trim_reference_overlap"><code class="name flex">
+<span>def <span class="ident">trim_reference_overlap</span></span>(<span>num_overlap: int,<br>interval: tuple[int, int],<br>alignment: dict[str, int | str],<br>is_reversed: bool) ‑> tuple[int, int]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def trim_reference_overlap(
+    num_overlap: int, interval: tuple[int, int], alignment: dict[str, int | str], is_reversed: bool
+) -&gt; tuple[int, int]:
+    &#34;&#34;&#34;Remove `num_overlap` reference bases from the start of an alignment, and return the retained interval.&#34;&#34;&#34;
+    start, end = interval
+    midsv = alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
+    num_trimmed = sum(count_query_bases(token) for token in midsv[:num_overlap])
+    _slice_alignment(alignment, num_overlap, len(midsv))
+    return (start, end - num_trimmed) if is_reversed else (start + num_trimmed, end)</code></pre>
+</details>
+<div class="desc"><p>Remove <code>num_overlap</code> reference bases from the start of an alignment, and return the retained interval.</p></div>
+</dd>
+<dt id="midsv.polisher.trim_start"><code class="name flex">
+<span>def <span class="ident">trim_start</span></span>(<span>alignment: dict[str, int | str], num_query: int) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def trim_start(alignment: dict[str, int | str], num_query: int) -&gt; int:
+    &#34;&#34;&#34;
+    Remove `num_query` read bases from the start of an alignment on the reference.
+
+    Return the number of removed read bases.
+    &#34;&#34;&#34;
+    midsv = alignment[&#34;MIDSV&#34;].split(&#34;,&#34;)
+    num_tokens = num_trimmed = num_partial = 0
+    for token in midsv:
+        if num_trimmed &gt;= num_query:
+            break
+        num_bases = count_query_bases(token)
+        if num_trimmed + num_bases &gt; num_query:
+            # Only a part of the inserted bases is removed
+            num_partial = num_query - num_trimmed
+            num_trimmed = num_query
+            break
+        num_trimmed += num_bases
+        num_tokens += 1
+
+    _slice_alignment(alignment, num_tokens, len(midsv))
+    if num_partial:
+        for key in (&#34;MIDSV&#34;, &#34;QSCORE&#34;):
+            if key in alignment:
+                first, separator, others = alignment[key].partition(&#34;,&#34;)
+                alignment[key] = &#34;|&#34;.join(first.split(&#34;|&#34;)[num_partial:]) + separator + others
+    return num_trimmed</code></pre>
+</details>
+<div class="desc"><p>Remove <code>num_query</code> read bases from the start of an alignment on the reference.</p>
+<p>Return the number of removed read bases.</p></div>
 </dd>
 </dl>
 </section>
@@ -402,16 +587,21 @@ bool: True if the read is mapped to the forward strand, False otherwise.</p></di
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
-<li><code><a title="midsv.polisher.calculate_microhomology" href="#midsv.polisher.calculate_microhomology">calculate_microhomology</a></code></li>
-<li><code><a title="midsv.polisher.fill_gap" href="#midsv.polisher.fill_gap">fill_gap</a></code></li>
+<li><code><a title="midsv.polisher.add_insertion_between_alignments" href="#midsv.polisher.add_insertion_between_alignments">add_insertion_between_alignments</a></code></li>
+<li><code><a title="midsv.polisher.count_query_bases" href="#midsv.polisher.count_query_bases">count_query_bases</a></code></li>
 <li><code><a title="midsv.polisher.is_forward_strand" href="#midsv.polisher.is_forward_strand">is_forward_strand</a></code></li>
 <li><code><a title="midsv.polisher.merge" href="#midsv.polisher.merge">merge</a></code></li>
+<li><code><a title="midsv.polisher.merge_alignments_of_a_read" href="#midsv.polisher.merge_alignments_of_a_read">merge_alignments_of_a_read</a></code></li>
 <li><code><a title="midsv.polisher.pad" href="#midsv.polisher.pad">pad</a></code></li>
 <li><code><a title="midsv.polisher.polish" href="#midsv.polisher.polish">polish</a></code></li>
 <li><code><a title="midsv.polisher.process_inversion" href="#midsv.polisher.process_inversion">process_inversion</a></code></li>
 <li><code><a title="midsv.polisher.remove_different_length" href="#midsv.polisher.remove_different_length">remove_different_length</a></code></li>
-<li><code><a title="midsv.polisher.remove_microhomology" href="#midsv.polisher.remove_microhomology">remove_microhomology</a></code></li>
+<li><code><a title="midsv.polisher.remove_unanchored_insertion" href="#midsv.polisher.remove_unanchored_insertion">remove_unanchored_insertion</a></code></li>
 <li><code><a title="midsv.polisher.select" href="#midsv.polisher.select">select</a></code></li>
+<li><code><a title="midsv.polisher.trim_end" href="#midsv.polisher.trim_end">trim_end</a></code></li>
+<li><code><a title="midsv.polisher.trim_query_overlap" href="#midsv.polisher.trim_query_overlap">trim_query_overlap</a></code></li>
+<li><code><a title="midsv.polisher.trim_reference_overlap" href="#midsv.polisher.trim_reference_overlap">trim_reference_overlap</a></code></li>
+<li><code><a title="midsv.polisher.trim_start" href="#midsv.polisher.trim_start">trim_start</a></code></li>
 </ul>
 </li>
 </ul>
